@@ -1,0 +1,144 @@
+const $=id=>document.getElementById(id);
+const studio=new URLSearchParams(location.search).has('studio');
+$('studio').hidden=!studio;
+let room,isCapturing=false,media=null,lastVideo='',lastShown=false;
+const say=s=>{$('studioStatus').textContent=s};
+const note=s=>{$('messageStatus').textContent=s};
+async function post(path,payload,host=false){
+ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(host?{Authorization:'Bearer '+$('host').value.trim()}:{})},body:JSON.stringify(payload)});
+ const out=await r.json();if(!r.ok)throw Error(out.error||'Request failed');return out;
+}
+const newEl=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el};
+function render(s){
+ room=s;
+ $('roomstate').textContent=({waiting:'WAITING',sending:'CONNECTING TO YOUTUBE',live:'LIVE',test:'LOCAL TEST',ended:'ENDED',ending:'FINISHING ON YOUTUBE','needs-studio':'CHECK YOUTUBE STUDIO',interrupted:'INTERRUPTED','encoder-error':'ENCODER ERROR'})[s.status]||'WAITING';
+ $('roomstate').classList.toggle('live',s.status==='live');
+ $('viewers').textContent=s.viewers+' connected '+(s.viewers===1?'tab':'tabs');
+ const show=!!s.video&&['live','ended'].includes(s.status);
+ if(lastVideo!==s.video||lastShown!==show){
+  lastVideo=s.video;lastShown=show;
+  $('player').replaceChildren();
+  if(show){
+   const iframe=document.createElement('iframe');iframe.src='https://www.youtube.com/embed/'+s.video;iframe.title='Streamspace broadcast on YouTube';iframe.allow='accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen';iframe.allowFullscreen=true;$('player').append(iframe);
+   $('yt').href='https://www.youtube.com/watch?v='+s.video;$('yt').hidden=false;
+  }else{
+   $('yt').hidden=true;
+   const box=newEl('div',s.status==='test'?'Local camera test running. No public video is being sent.':s.status==='sending'?'The presenter is connecting to YouTube.':'Waiting for the presenter.');box.id='waiting';$('player').append(box);
+  }
+ }
+ $('pinCard').hidden=!s.pinned;$('pinCard').textContent=s.pinned?'Pinned · '+s.pinned:'';
+ $('roomTitle').textContent=s.title||'Live room';
+ $('toggleChat').textContent=s.chatOpen?'Pause chat':'Resume chat';
+ $('recheckEnd').hidden=s.status!=='needs-studio';
+ $('chatText').disabled=!s.chatOpen&&!studio;
+ $('chatText').placeholder=!s.chatOpen&&!studio?'Chat paused':'';
+ const list=$('messages');const near=list.scrollHeight-list.scrollTop-list.clientHeight<50;
+ if(list.dataset.last!==s.messages.map(m=>m.id).join(',')){
+  list.dataset.last=s.messages.map(m=>m.id).join(',');list.replaceChildren(...s.messages.map(m=>{const li=document.createElement('li');li.append(newEl('strong',m.name+(m.host?' · presenter':'')),document.createTextNode('  '+m.text));if(studio){const del=newEl('button','Remove');del.className='secondary';del.onclick=async()=>{try{await post('host/remove',{id:m.id},true)}catch(e){note(e.message)}};li.append(del)}return li}));if(near)list.scrollTop=list.scrollHeight;
+ }
+ const poll=$('pollCard');poll.hidden=!s.poll;
+ const pollState=JSON.stringify(s.poll);if(poll.dataset.state!==pollState){
+  poll.dataset.state=pollState;poll.replaceChildren();
+  if(s.poll){poll.append(newEl('strong',s.poll.question)); poll.append(newEl('div',s.poll.open?(s.poll.voted?'Vote counted':'Live poll'):'Poll closed'));s.poll.options.forEach((opt,option)=>{const b=newEl('button',opt+(s.poll.voted||!s.poll.open?' · '+s.poll.counts[option]:''));b.disabled=s.poll.voted||!s.poll.open;b.onclick=async()=>{b.disabled=true;try{await post('vote',{id:s.poll.id,option});note('Vote counted.')}catch(e){note(e.message);b.disabled=false}};poll.append(b)});}
+ }
+ if(studio && ['encoder-error','interrupted'].includes(s.status)&&media?.transmitting){say('The relay stopped. Check YouTube Studio before restarting.');stopCapture(false);}
+}
+async function join(){
+ try{const r=await fetch('/api/state');if(!r.ok)throw Error();render(await r.json());const events=new EventSource('/api/events');events.onmessage=e=>{render(JSON.parse(e.data));if($('messageStatus').textContent==='Reconnecting to chat…')note('')};events.onerror=()=>note('Reconnecting to chat…');}
+ catch{note('Could not join. Try refreshing this page.')}
+}
+join();
+$('copyRoom').onclick=async()=>{
+ const link=new URL('/',location.origin).href;
+ try{await navigator.clipboard.writeText(link);note('Viewer link copied.')}
+ catch{note('Viewer link: '+link)}
+};
+$('chat').addEventListener('submit',async e=>{e.preventDefault();try{await post('chat',{name:$('name').value,text:$('chatText').value},studio&&$('host').value.length>0);$('chatText').value='';note('')}catch(e){note(e.message)}});
+const youtubeStatus=s=>{$('youtubeStatus').textContent=s};
+function setMode(mode){$('mode').value=mode;$('autoFields').hidden=mode!=='auto';$('manualFields').hidden=mode==='auto';}
+$('mode').onchange=()=>setMode($('mode').value);
+const connectedStatus=new URLSearchParams(location.search).get('connection');
+if(studio&&connectedStatus)youtubeStatus(({'connected':'YouTube connected. Return to the first studio tab to start.','cancelled':'Google sign-in was cancelled.','wrong-channel':'Wrong YouTube channel or more than one channel returned.','invalid':'The sign-in request expired or came from another browser.','failed':'Could not connect. Check OAuth settings and try again.'})[connectedStatus]||'Check your connection.');
+async function checkYoutube(){
+ const d=await post('host/youtube-info',{},true);
+ $('disconnectYoutube').hidden=!d.channel;
+ if(d.dry){setMode('manual');youtubeStatus('Local rehearsal mode. No connection to YouTube.');}
+ else if(d.channel){setMode('auto');youtubeStatus('Connected to '+d.channel+(d.broadcast?' · prepared event '+d.broadcast:''));}
+ else if(!d.available){setMode('manual');youtubeStatus('Google OAuth isn’t configured. Manual stream-key mode is available.');}
+ else youtubeStatus('No channel connected. Click Connect YouTube.');
+ return d;
+}
+$('checkYoutube').onclick=async()=>{try{await checkYoutube()}catch(e){youtubeStatus(e.message)}};
+$('connectYoutube').onclick=async()=>{try{const d=await post('host/youtube-connect',{},true);const u=new URL(d.url);if(u.origin!=='https://accounts.google.com')throw Error('Unexpected sign-in address.');$('authLink').href=u.href;$('oauthLink').hidden=false;youtubeStatus('Open the Google link below.');}catch(e){youtubeStatus(e.message)}};
+$('disconnectYoutube').onclick=async()=>{try{await post('host/youtube-disconnect',{},true);setMode('auto');await checkYoutube()}catch(e){youtubeStatus(e.message)}};
+$('clearYoutube').onclick=async()=>{try{await post('host/youtube-clear',{},true);youtubeStatus('Prepared event cleared from the app. You can still manage it in Studio.');}catch(e){youtubeStatus(e.message)}};
+$('toggleChat').onclick=async()=>{try{await post('host/chat-mode',{open:!room?.chatOpen},true)}catch(e){say(e.message)}};
+$('recheckEnd').onclick=async()=>{try{await post('host/recheck',{},true);say('YouTube confirmed the broadcast ended.');}catch(e){say(e.message)}};
+fetch('/health').then(r=>r.json()).then(x=>{if(x.dryRun&&!isCapturing)setMode('manual')}).catch(()=>{});
+function onForm(id,fn){$(id).addEventListener('submit',async e=>{e.preventDefault();try{await fn()}catch(e){say(e.message)}})}
+onForm('pin',async()=>{await post('host/pin',{text:$('pinText').value},true);say('Pin saved.')});
+onForm('makePoll',async()=>{await post('host/poll',{question:$('pollQuestion').value,options:$('pollOptions').value.split('\n').map(x=>x.trim()).filter(Boolean)},true);say('Poll open.')});
+$('closePoll').onclick=async()=>{try{await post('host/close',{},true);say('Poll closed.')}catch(e){say(e.message)}};
+const videoID=input=>{const v=input.trim();if(/^[\w-]{11}$/.test(v))return v;try{const u=new URL(v);if(u.protocol!=='https:')return '';if(u.hostname==='youtu.be')return u.pathname.split('/')[1]||'';if(['youtube.com','www.youtube.com','m.youtube.com'].includes(u.hostname))return u.searchParams.get('v')||u.pathname.match(/^\/live\/([\w-]{11})(?:\/|$)/)?.[1]||''}catch{}return ''};
+async function videoTrack(stream){const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=new MediaStream(stream.getVideoTracks());await v.play();return v}
+function stopCapture(sendStop=true){
+ const m=media;media=null;isCapturing=false;
+ if(m){
+  clearInterval(m.paint);
+  if(m.rec?.state==='recording')try{m.rec.stop()}catch{}
+  if(m.ws?.readyState===1&&sendStop)m.ws.send('stop');
+  if(m.ws?.readyState<2)m.ws.close();
+  (m.streams||[]).forEach(s=>s.getTracks().forEach(t=>t.stop()));
+  (m.videos||[]).forEach(v=>{v.pause();v.srcObject=null});
+  m.audio?.close().catch(()=>{});
+ }
+ $('preview').hidden=true;$('start').disabled=false;$('stop').disabled=true;$('confirm').disabled=true;
+}
+onForm('broadcast',async()=>{
+ if(isCapturing)return;
+ if(!navigator.mediaDevices?.getDisplayMedia||!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)throw Error('Use desktop Chrome or Edge on HTTPS or localhost.');
+ const mode=$('mode').value, v=videoID($('video').value);
+ if(!$('host').value.trim())throw Error('Enter the host passphrase first.');
+ if(mode==='auto'&&!$('kids').value)throw Error('Choose the YouTube audience setting.');
+ if(mode==='manual'&&$('video').value.trim()&&!v)throw Error('Paste a YouTube watch link, live link or video ID.');
+ const mime=['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus'].find(x=>MediaRecorder.isTypeSupported(x));
+ if(!mime)throw Error('This browser cannot send WebM video. Try Chrome or Edge.');
+ const m={streams:[],videos:[]};media=m;isCapturing=true;$('start').disabled=true;$('stop').disabled=false;say('Choose what you want to share.');
+ const keep=s=>{if(media!==m){s.getTracks().forEach(t=>t.stop());throw Error('Capture cancelled.')}m.streams.push(s);return s};
+ try{
+  m.audio=new AudioContext();m.audio.resume().catch(()=>{});
+  const screen=keep(await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:24,max:30}},audio:$('shareaudio').checked}));
+  screen.getVideoTracks()[0].addEventListener('ended',()=>{if(media===m){stopCapture();say('Screen sharing stopped. End the broadcast in YouTube Studio if it’s still active.')}},{once:true});
+  let av;
+  try{av=keep(await navigator.mediaDevices.getUserMedia({video:$('cam').checked?{width:{ideal:320},height:{ideal:180}}:false,audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}}))}
+  catch(e){if(!$('cam').checked||e.name==='NotAllowedError')throw e;av=keep(await navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true}}));say('Camera unavailable. Sending screen and microphone.')}
+  const screenVideo=await videoTrack(screen);m.videos.push(screenVideo);
+  const face=av.getVideoTracks().length?await videoTrack(av):null;if(face)m.videos.push(face);
+  if(media!==m)throw Error('Capture cancelled.');
+  const canvas=$('preview'), ctx=canvas.getContext('2d'), w=canvas.width,h=canvas.height;
+  const draw=()=>{ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);const ratio=Math.min(w/screenVideo.videoWidth,h/screenVideo.videoHeight);const sw=screenVideo.videoWidth*ratio,sh=screenVideo.videoHeight*ratio;if(sw&&sh)ctx.drawImage(screenVideo,(w-sw)/2,(h-sh)/2,sw,sh);if(face?.videoWidth){const fw=192,fh=Math.min(130,fw*face.videoHeight/face.videoWidth);ctx.fillStyle='#ffc171';ctx.fillRect(w-fw-18,h-fh-18,fw+4,fh+4);ctx.drawImage(face,w-fw-16,h-fh-16,fw,fh)}};
+  draw();m.paint=setInterval(draw,1000/24);canvas.hidden=false;
+  const mixed=m.audio.createMediaStreamDestination();
+  for(const s of [av,screen])if(s.getAudioTracks().length){const input=m.audio.createMediaStreamSource(new MediaStream(s.getAudioTracks()));const gain=m.audio.createGain();gain.gain.value=s===screen ? 0.45 : 0.9;input.connect(gain).connect(mixed)}
+  const encoded=keep(canvas.captureStream(24));encoded.addTrack(mixed.stream.getAudioTracks()[0]);
+  say(mode==='auto'?'Creating the unlisted event on YouTube…':'Connecting the relay…');
+  const {ticket,dry,auto}=await post('host/ticket',{video:v,mode,title:$('eventTitle').value,description:$('eventDescription').value,kids:$('kids').value},true);m.auto=auto;if(media!==m)throw Error('Capture cancelled.');
+  const ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ingest');m.ws=ws;
+  await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('Could not start the relay.')),8000);
+   ws.onopen=()=>ws.send(ticket);
+   ws.onerror=()=>{clearTimeout(timer);reject(Error('Relay connection failed.'))};
+   ws.onclose=()=>{clearTimeout(timer);reject(Error('Relay closed.'));if(media===m&&m.transmitting){stopCapture(false);say('Relay disconnected. Check Studio and restart capture.')}};
+   ws.onmessage=e=>{const msg=JSON.parse(e.data);if(msg.type==='ready'){clearTimeout(timer);resolve()}else if(msg.type==='status'&&media===m){stopCapture(false);say('Relay status: '+msg.status+'. Check Studio.')}};
+  });
+  if(media!==m)throw Error('Capture cancelled.');
+  const rec=new MediaRecorder(encoded,{mimeType:mime,videoBitsPerSecond:1200000,audioBitsPerSecond:96000});m.rec=rec;m.transmitting=true;
+  rec.ondataavailable=e=>{if(!e.data.size||ws.readyState!==1)return;if(ws.bufferedAmount>1000000){stopCapture();say('Upload can’t keep up. Check your connection before restarting.');return}ws.send(e.data)};
+  rec.onerror=()=>{stopCapture();say('Browser recording failed.')};
+  rec.start(500);$('confirm').disabled=dry||auto;
+  say(dry?'Local test running. Screen and microphone are being encoded without sending to YouTube.':auto?'Sending to YouTube. The room will show Live after YouTube confirms.':'Sending to YouTube. Confirm the picture and audio in YouTube Studio, then mark live here.');
+ }catch(e){if(media===m)stopCapture();say(e.message||'Could not capture your screen.')}
+});
+$('confirm').onclick=async()=>{try{await post('host/status',{action:'live'},true);say('Viewer room marked live.');$('confirm').disabled=true}catch(e){say(e.message)}};
+$('stop').onclick=()=>{const auto=media?.auto;stopCapture();say(auto?'Capture stopped. Waiting for YouTube to confirm the end.':'Capture stopped. End the broadcast in YouTube Studio if it’s still active.')};
+window.addEventListener('pagehide',()=>stopCapture());
