@@ -52,6 +52,8 @@ test('creates and binds an unlisted event, reuses it after bind retry, confirms 
  assert.deepEqual(await youtube.prepare('Git workshop','event details',false),{video,key:secret});
  const inserts=calls.filter(c=>c.method==='POST'&&c.url.pathname==='/youtube/v3/liveBroadcasts');
  assert.equal(inserts.length,1);assert.equal(inserts[0].body.status.privacyStatus,'unlisted');assert.equal(inserts[0].body.status.selfDeclaredMadeForKids,false);
+ assert.equal(inserts[0].body.contentDetails.latencyPreference,'ultraLow');
+ assert(!Object.hasOwn(inserts[0].body.contentDetails,'enableLowLatency'));
  assert.equal(inserts[0].body.contentDetails.enableAutoStart,true);assert.equal(inserts[0].body.contentDetails.enableAutoStop,true);
  assert(!JSON.stringify(youtube.info()).includes(secret));
  await assert.rejects(youtube.prepare('Different event','',false),/already prepared/);
@@ -87,4 +89,11 @@ test('past streams include only completed, embeddable, opted-in unlisted events 
  await f.youtube.prepare('New workshop','Details',false,true);
  const create=f.calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/liveBroadcasts'));
  assert.match(create.body.snippet.description,/Listed in Streamspace Past Streams\.$/);
+});
+
+test('forwards the chosen YouTube latency and does not silently reuse an event with another latency',async()=>{
+ const f=fixture();assert.equal(await f.connect(),'connected');
+ await f.youtube.prepare('Interactive demo','',false,false,'low');
+ assert.equal(f.calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/liveBroadcasts')).body.contentDetails.latencyPreference,'low');
+ await assert.rejects(f.youtube.prepare('Interactive demo','',false,false,'normal'),/already prepared/);
 });

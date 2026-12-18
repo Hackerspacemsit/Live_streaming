@@ -75,14 +75,14 @@ export function createYoutube({origin,clientId,clientSecret,expectedChannel='',f
   }catch{return 'failed'}finally{connecting=false;}
  }
  const info=()=>({available:configured,channel:account?.channel||null,channelId:account?.channelId||null,broadcast:room?.video||null,title:room?.title||null,life:room?.life||null});
- async function prepare(title, description, madeForKids, listReplay=false){
+ async function prepare(title, description, madeForKids, listReplay=false,latencyPreference='ultraLow'){
   if(listReplay)description=(description.trimEnd()+'\n\n'+replayFooter).trimStart();
   if(!configured||!account)throw new YoutubeError('Connect your YouTube channel first.',409);
   if(producing)throw new YoutubeError('The previous YouTube request is still running.',409);
-  if(room && !['complete','revoked'].includes(room.life) && (room.title!==title||room.description!==description||room.madeForKids!==madeForKids))throw new YoutubeError('A YouTube event is already prepared. Finish it or clear it before creating another.',409);
+  if(room && !['complete','revoked'].includes(room.life) && (room.title!==title||room.description!==description||room.madeForKids!==madeForKids||room.latencyPreference!==latencyPreference))throw new YoutubeError('A YouTube event is already prepared. Finish it or clear it before creating another.',409);
   producing=true;
   try{
-   if(!room||['complete','revoked'].includes(room.life))room={title,description,madeForKids,life:'created'};
+   if(!room||['complete','revoked'].includes(room.life))room={title,description,madeForKids,latencyPreference,life:'created'};
    if(room.ready)return {video:room.video,key:room.key};
    if(!room.stream){
     const s=await api('liveStreams',{part:'snippet,cdn,contentDetails'},'POST',{snippet:{title:title+' • web encoder'},cdn:{ingestionType:'rtmp',resolution:'variable',frameRate:'variable'},contentDetails:{isReusable:false}});
@@ -90,7 +90,7 @@ export function createYoutube({origin,clientId,clientSecret,expectedChannel='',f
     room.stream=s.id;room.key=s.cdn.ingestionInfo.streamName;
    }
    if(!room.video){
-    const b=await api('liveBroadcasts',{part:'snippet,status,contentDetails'},'POST',{snippet:{title,description,scheduledStartTime:new Date(now()).toISOString()},status:{privacyStatus:'unlisted',selfDeclaredMadeForKids:madeForKids},contentDetails:{enableAutoStart:true,enableAutoStop:true,enableEmbed:true,enableDvr:true,recordFromStart:true,monitorStream:{enableMonitorStream:false}}});
+    const b=await api('liveBroadcasts',{part:'snippet,status,contentDetails'},'POST',{snippet:{title,description,scheduledStartTime:new Date(now()).toISOString()},status:{privacyStatus:'unlisted',selfDeclaredMadeForKids:madeForKids},contentDetails:{enableAutoStart:true,enableAutoStop:true,enableEmbed:true,enableDvr:true,latencyPreference,recordFromStart:true,monitorStream:{enableMonitorStream:false}}});
     if(!videoId(b.id)||b.status?.privacyStatus!=='unlisted')throw new YoutubeError('YouTube did not confirm an unlisted broadcast. Check Studio before retrying.');
     room.video=b.id;
    }

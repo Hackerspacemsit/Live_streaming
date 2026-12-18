@@ -2,6 +2,7 @@ import React, {useEffect,useState} from 'react';
 import {AudioLines, Bell, Clock, Compass, LockKeyhole, Menu, Play, Radio, Search, Sparkles, Video, X} from 'lucide-react';
 import Artwork from './components/Artwork';
 import Room from './live/Room';
+import {initCoGuest} from './live/co-client';
 import './live/room.css';
 
 const params=new URLSearchParams(location.search);
@@ -43,7 +44,7 @@ function Archive({replayId,query}){
  if(replayId){
   const replay=state.replays.find(r=>r.video===replayId);
   return <><a className="follow-button" href="/past">← Past streams</a><div className="page-heading archive-heading"><div><span className="eyebrow">STREAMSPACE REPLAY</span><h1>{replay?.title||'Watch replay'}</h1></div></div>
-   {replay?<><div className="archive-player"><iframe title={replay.title} src={'https://www.youtube.com/embed/'+replay.video} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen/></div><p className="archive-date">Recorded {new Date(replay.endedAt).toLocaleDateString()}</p><a className="follow-button" href={'https://www.youtube.com/watch?v='+replay.video} target="_blank" rel="noopener">Open on YouTube ↗</a></>:<div className="empty-state">{state.pending?'Loading replay…':'This replay isn’t available.'}</div>}
+   {replay?<><div className="archive-player"><iframe title={replay.title} src={'https://www.youtube.com/embed/'+replay.video} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen/></div><p className="archive-date">Recorded {new Date(replay.endedAt).toLocaleDateString()}</p></>:<div className="empty-state">{state.pending?'Loading replay…':'This replay isn’t available.'}</div>}
   </>;
  }
  const replays=state.replays.filter(r=>r.title.toLowerCase().includes(query.trim().toLowerCase()));
@@ -52,7 +53,18 @@ function Archive({replayId,query}){
  {replays.length?<div className="stream-grid">{replays.map(r=><a className="stream-card" key={r.video} href={'/watch?replay='+encodeURIComponent(r.video)}><div className="card-cover"><Artwork/><span className="live-badge">REPLAY</span></div><div className="card-content"><span className="avatar avatar-amber">SS</span><div><h3>{r.title}</h3><p>{new Date(r.endedAt).toLocaleDateString()}</p></div></div></a>)}</div>:<div className="empty-state"><Clock size={25}/><h3>{state.pending?'Loading past streams…':state.error?'Couldn’t load replays.':query?'No replays match that search.':'No past streams yet.'}</h3><p>Completed streams appear here when their replays are shared.</p><a href="/">Back to Explore ↗</a></div>}</>;
 }
 
-export default function App(){
+function CoGuestPage(){
+ useEffect(()=>{
+  const code=location.hash.slice(1), nodes=Object.fromEntries(['join','mute','share','leave','monitor','status','video'].map(id=>[id,document.getElementById('call-'+id)]));
+  initCoGuest({code,nodes});
+ },[]);
+ return <main className="entry-shell"><section className="entry-card co-guest"><span className="eyebrow">STREAMSPACE · CO-PRESENTER</span><h1>Join your host</h1><p>Use headphones and desktop Chrome or Edge. Your microphone is heard by the host and included while the host is broadcasting. The host controls when your shared screen goes on air.</p>
+  <div className="row"><button id="call-join">Join with microphone</button><button className="secondary" id="call-mute" disabled>Mute microphone</button><button className="secondary" id="call-share" disabled>Share screen</button><button className="secondary" id="call-leave" disabled>Leave</button></div>
+  <p id="call-status" role="status">Only join if you intend to speak on the workshop stream.</p><video id="call-video" className="co-video" autoPlay muted playsInline hidden/><audio id="call-monitor" autoPlay controls aria-label="Host audio"/>
+ </section></main>;
+}
+export default function App(){return location.pathname==='/co-present'?<CoGuestPage/>:<MainApp/>;}
+function MainApp(){
  const [menu,setMenu]=useState(false),[access,setAccess]=useState('checking'),[error,setError]=useState(''),[search,setSearch]=useState(params.get('q')||''),[info,setInfo]=useState(null);
  useEffect(()=>{let active=true;API('/api/session').then(s=>{if(active)setAccess(s.presenter?'presenter':'viewer')}).catch(()=>{if(active){setAccess('viewer');setError('Couldn’t verify your session. Try again if you’re presenting.')}});return()=>{active=false}},[]);
  const [guest,setGuest]=useState(guestRemembered);

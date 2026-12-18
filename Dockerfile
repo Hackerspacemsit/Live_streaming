@@ -10,7 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
-COPY server.mjs youtube.mjs ./
+COPY server.mjs youtube.mjs copresenter.mjs ./
+COPY live-streaming-frontend/src/live/presets.mjs ./live-streaming-frontend/src/live/presets.mjs
 COPY --from=frontend /build/dist ./live-streaming-frontend/dist
 USER node
 ENV NODE_ENV=production

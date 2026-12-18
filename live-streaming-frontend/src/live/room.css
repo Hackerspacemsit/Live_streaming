@@ -97,3 +97,11 @@
 .room-surface #stage .video-bottom{z-index:2;pointer-events:none}
 .room-surface #waiting>.studio-art{pointer-events:none}
 .room-surface #stage .stage-expand{pointer-events:auto}
+
+.stream-quality{display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+#coPanel .row{flex-wrap:wrap;margin:.6rem 0}
+#coInviteLink{flex:1;min-width:12rem}
+.co-video{width:100%;max-height:19rem;background:#0a0d14;border-radius:8px}
+.co-guest{max-width:46rem;margin:4rem auto}
+.co-guest .row{gap:.55rem;flex-wrap:wrap}
+.co-guest audio{max-width:100%}

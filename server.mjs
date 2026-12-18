@@ -4,6 +4,8 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {WebSocketServer} from 'ws';
+import {setupCoPresenter} from './copresenter.mjs';
+import {presets,validQuality} from './live-streaming-frontend/src/live/presets.mjs';
 import {createYoutube,YoutubeError} from './youtube.mjs';
 
 const port=Number(process.env.PORT||3000), origin=process.env.APP_ORIGIN||process.env.RENDER_EXTERNAL_URL||'http://localhost:'+port;
@@ -51,7 +53,11 @@ async function pastStreams(){
 
 const clean=(x,n)=>typeof x==='string'?x.trim().slice(0,n):'';
 const snap=(guest)=>({video,status,pinned,title:roomTitle,chatOpen,viewers:viewers(),limit:AUDIENCE_LIMIT,messages,poll:poll&&{id:poll.id,question:poll.question,options:poll.options,counts:poll.counts,open:poll.open,voted:poll.votes.has(guest)}});
-const publish=()=>{for(const c of clients){if(c.res.writableLength>128000){c.res.end();continue} c.res.write('data: '+JSON.stringify(snap(c.guest))+'\n\n');}};
+const publish=()=>{const payload=new Map();for(const c of clients){if(c.res.writableLength>128000){c.res.end();continue} const voted=!!poll?.votes.has(c.guest);if(!payload.has(voted))payload.set(voted,'data: '+JSON.stringify(snap(c.guest))+'\n\n');c.res.write(payload.get(voted));}};
+const publishChat=message=>{
+ const packet='event: chat\ndata: '+JSON.stringify(message)+'\n\n';
+ for(const c of clients){if(c.res.writableLength>128000)c.res.end();else c.res.write(packet);}
+};
 let updateTimer; const update=()=>{if(updateTimer)return;updateTimer=setTimeout(()=>{updateTimer=null;publish()},120);};
 const cookie=req=>cookieVal(req,'workshop');
 const guestFor=(req,res)=>{
@@ -79,7 +85,7 @@ const server=http.createServer(async(req,res)=>{
   if(result!=='invalid')res.setHeader('Set-Cookie',flowCookie('',0));
   res.writeHead(303,{Location:'/?studio=1&connection='+result});return res.end();
  }
- if(req.method==='GET'&&(assets.has(path)||['/watch','/past','/login'].includes(path))){const [data,type]=assets.get(path)||assets.get('/');res.writeHead(200,{'Content-Type':type});return res.end(data)}
+ if(req.method==='GET'&&(assets.has(path)||['/watch','/past','/login','/co-present'].includes(path))){const [data,type]=assets.get(path)||assets.get('/');res.writeHead(200,{'Content-Type':type});return res.end(data)}
  if(req.method==='GET'&&path==='/health')return json(res,200,{ok:true,dryRun:dry,...(dry?{decodedFrames:dryFrames}:{})});
  if(req.method==='GET'&&path==='/api/state'){const g=guestFor(req,res);return g?json(res,200,snap(g)):json(res,503,{error:'Room guest limit reached'})}
  if(req.method==='GET'&&path==='/api/session')return json(res,200,{presenter:Boolean(hostSession(req))});
@@ -115,7 +121,7 @@ const server=http.createServer(async(req,res)=>{
    return json(res,200,{presenter:true});
   }
   if(path==='/api/auth/logout'){
-   if(token){sessions.delete(token);for(const c of clients)if(c.presenter===token)c.res.end();}
+   if(token){coPresenter.revoke(token);sessions.delete(token);for(const c of clients)if(c.presenter===token)c.res.end();}
    res.setHeader('Set-Cookie',sessionCookie('',0));return json(res,200,{presenter:false});
   }
   const g=cookie(req), guest=guests.get(g);
@@ -135,6 +141,8 @@ const server=http.createServer(async(req,res)=>{
     if(relay||preparing||tracking||!['needs-studio','interrupted','encoder-error','ending'].includes(status)||youtube.info().broadcast!==video)return json(res,409,{error:'No stopped YouTube event to recheck.'});
     {const life=await youtube.lifecycle(video);if(life!=='complete')return json(res,409,{error:'YouTube has not confirmed the end. Check Live Control Room.'});status='ended';archive.expires=0;update();return json(res,200,{ok:true});}
    case '/api/host/ticket': {
+    const quality=b.quality??'economy', latency=b.latency??'ultraLow';
+    if(!validQuality(quality)||!['normal','low','ultraLow'].includes(latency))return json(res,400,{error:'Invalid quality or latency preset.'});
     if(relay||preparing||tracking)return json(res,409,{error:'A presenter is already starting or finishing a broadcast.'});
     for(const [t,obj] of tickets)if(obj.expires<Date.now())tickets.delete(t);
     if(tickets.size)return json(res,429,{error:'A start is already pending. Retry after 30 seconds.'});
@@ -144,10 +152,10 @@ const server=http.createServer(async(req,res)=>{
      if(!clean(b.title,100))return json(res,400,{error:'Enter an event title.'});
      if(!['yes','no'].includes(b.kids))return json(res,400,{error:'Select the made-for-kids setting for this event.'});
      preparing=true;
-     try{const prepared=await youtube.prepare(title,clean(b.description,1000),b.kids==='yes',b.listReplay===true);v=prepared.video;streamKey=prepared.key;}
+     try{const prepared=await youtube.prepare(title,clean(b.description,1000),b.kids==='yes',b.listReplay===true,latency);v=prepared.video;streamKey=prepared.key;}
      finally{preparing=false;}
     }else if(!dry&&(!manual||!/^[\w-]{11}$/.test(v)))return json(res,400,{error:'Manual mode needs a server stream key and an 11-character video ID.'});
-    const ticket=id();tickets.set(ticket,{session:token,video:v,streamKey,auto,title,expires:Date.now()+30000});return json(res,200,{ticket,dry,auto,video:v});
+    const ticket=id();tickets.set(ticket,{session:token,video:v,streamKey,auto,title,quality,expires:Date.now()+30000});return json(res,200,{ticket,dry,auto,video:v});
    }
    case '/api/host/status': if(b.action==='end'){if(relay)relay.finish('ended');else status='ended'}else if(b.action==='live'&&status==='sending'&&!dry&&!relay?.auto){status='live'}else return json(res,409,{error:'Start sending video first'});break;
    case '/api/host/remove': messages=messages.filter(m=>m.id!==b.id);break;
@@ -163,7 +171,7 @@ const server=http.createServer(async(req,res)=>{
     if(!chatOpen&&!host)return json(res,409,{error:'The presenter paused chat.'});
     const name=host?'Host':clean(b.name,28), text=clean(b.text,280);
     if(!name||!text)return json(res,400,{error:'Enter your name and message'});
-    messages.push({id:id(),name,text,host});messages=messages.slice(-50);break;
+    const message={id:id(),name,text,host};messages.push(message);messages=messages.slice(-50);publishChat(message);return json(res,200,{ok:true});
    }
    case '/api/vote': {
     if(!poll?.open||b.id!==poll.id||poll.votes.has(g)||!Number.isInteger(b.option)||b.option<0||b.option>=poll.options.length)return json(res,409,{error:'Vote is not available'});
@@ -174,8 +182,10 @@ const server=http.createServer(async(req,res)=>{
   update();return json(res,200,{ok:true});
  }catch(e){return e instanceof YoutubeError?json(res,e.status,{error:e.message}):json(res,400,{error:'Invalid request'});}
 });
-const wss=new WebSocketServer({noServer:true,maxPayload:512*1024,perMessageDeflate:false});
+const coPresenter=setupCoPresenter(server,{origin,hostSession});
+const wss=new WebSocketServer({noServer:true,maxPayload:2*1024*1024,perMessageDeflate:false});
 server.on('upgrade',(req,socket,head)=>{
+ if(req.url?.split('?')[0]==='/co-signaling')return;
  if(req.url!=='/ingest'||req.headers.origin!==origin||wss.clients.size>=3)return socket.destroy();
  const session=hostSession(req);if(!session)return socket.destroy();
  wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,session));
@@ -192,7 +202,8 @@ wss.on('connection',(ws,session)=>{
    clearTimeout(startDeadline);
    if(!dry && video && permit.video!==video){pinned='';poll=null;messages=[];chatOpen=true;}
    video=permit.video;roomTitle=permit.title;status=dry?'test':'sending';update();
-   const ff=spawn('ffmpeg',['-hide_banner','-loglevel','warning','-nostdin',...(dry?['-progress','pipe:3','-stats_period','0.25']:[]),'-threads','2','-f','webm','-i','pipe:0','-map','0:v:0','-map','0:a:0','-vf','fps=24,format=yuv420p','-c:v','libx264','-threads','2','-preset','ultrafast','-tune','zerolatency','-g','48','-b:v','1200k','-maxrate','1200k','-bufsize','2400k','-c:a','aac','-b:a','96k','-ar','48000',...(dry?['-f','null','-']:['-f','flv','rtmps://a.rtmps.youtube.com:443/live2/'+permit.streamKey])],{stdio:['pipe','ignore','pipe',dry?'pipe':'ignore']});
+   const p=presets[permit.quality];
+   const ff=spawn('ffmpeg',['-hide_banner','-loglevel','warning','-nostdin',...(dry?['-progress','pipe:3','-stats_period','0.25']:[]),'-threads','2','-f','webm','-probesize','32768','-analyzeduration','100000','-i','pipe:0','-map','0:v:0','-map','0:a:0','-vf','fps='+p.fps+',format=yuv420p','-c:v','libx264','-threads','2','-preset','ultrafast','-tune','zerolatency','-g',String(p.fps*2),'-keyint_min',String(p.fps*2),'-sc_threshold','0','-b:v',p.kbps+'k','-maxrate',p.kbps+'k','-bufsize',p.kbps+'k','-c:a','aac','-b:a','96k','-ar','48000',...(dry?['-f','null','-']:['-f','flv','rtmps://a.rtmps.youtube.com:443/live2/'+permit.streamKey])],{stdio:['pipe','ignore','pipe',dry?'pipe':'ignore']});
    ff.stderr.resume(); // Never log encoder arguments, stream keys or media.
    if(dry){dryFrames=0;let buf='';ff.stdio[3].setEncoding('utf8');ff.stdio[3].on('data',chunk=>{buf+=chunk;const lines=buf.split('\n');buf=lines.pop();for(const line of lines)if(line.startsWith('frame='))dryFrames=Number(line.slice(6))||dryFrames;});}
    let done=false;
@@ -216,7 +227,7 @@ wss.on('connection',(ws,session)=>{
     }catch(e){if(!done&&(e.status===409||e.status===404||++failures>=3))finish('interrupted');}
     finally{checking=false;}
    };
-   const monitor=setInterval(check,7000);monitor.unref();
+   const monitor=setInterval(check,4000);monitor.unref();
    lastPush=Date.now();relay=ingest={ff,finish,started:lastPush,auto:permit.auto};
    ff.on('spawn',()=>{if(ws.readyState===1)ws.send('{"type":"ready"}')});
    ff.on('error',()=>finish('encoder-error'));ff.stdin.on('error',()=>finish('encoder-error'));
