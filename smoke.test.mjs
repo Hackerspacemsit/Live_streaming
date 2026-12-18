@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {spawn, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {test} from 'node:test';
+import WebSocket from 'ws';
+
+const base='http://localhost:4319', pass='local-smoke-test-unique-long-host-key';
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const poll=async(fn,n=160)=>{for(let i=0;i<n;i++){try{if(await fn())return}catch{}await wait(100)}throw Error('Condition timed out')};
+test('60 viewer tabs, chat, pins, polls, and browser-format media relay', {timeout:90000},async t=>{
+ const server=spawn(process.execPath,['server.mjs'],{env:{...process.env,APP_ORIGIN:base,PORT:'4319',HOST_TOKEN:pass,LOCAL_DRY_RUN:'1'},stdio:'ignore'});
+ const ac=new AbortController();
+ t.after(()=>{ac.abort();server.kill()});
+ await poll(async()=>(await fetch(base+'/health')).ok);
+ const get=async(path,cookie)=>fetch(base+path,{headers:cookie?{cookie}:{}});
+ const newGuest=async()=>(await get('/api/state')).headers.get('set-cookie').split(';')[0];
+ const post=async(path,body,{host=false,cookie}={})=>fetch(base+'/api/'+path,{method:'POST',headers:{origin:base,'content-type':'application/json',...(cookie?{cookie}:{}),...(host?{authorization:'Bearer '+pass}:{})},body:JSON.stringify(body)});
+ assert.equal((await get('/')).status,200);
+ const guests=await Promise.all(Array.from({length:60},newGuest));
+ assert.equal(new Set(guests).size,60);
+ const events=await Promise.all(guests.map(cookie=>fetch(base+'/api/events',{headers:{cookie},signal:ac.signal})));
+ assert(events.every(r=>r.ok),String(events.map(r=>r.status)));assert.equal((await (await get('/api/state',guests[0])).json()).viewers,60);
+ assert.equal((await post('host/youtube-info',{}, {cookie:guests[0]})).status,403);
+ const hostInfo=await (await post('host/youtube-info',{},{host:true})).json();assert.equal(hostInfo.dry,true);assert.equal(hostInfo.channel,null);
+ assert.equal((await post('host/pin',{text:'Workshop files'},{host:true})).status,200);
+ assert.equal((await post('host/poll',{question:'Ready?',options:['Yes','Not yet']},{host:true})).status,200);
+ const state=await (await get('/api/state',guests[0])).json();
+ assert.equal(state.pinned,'Workshop files');
+ assert.equal((await post('vote',{id:state.poll.id,option:0},{cookie:guests[0]})).status,200);
+ assert.equal((await post('vote',{id:state.poll.id,option:1},{cookie:guests[1]})).status,200);
+ assert.equal((await post('chat',{name:'Student',text:'Hello from the workshop'},{cookie:guests[2]})).status,200);
+ const next=await (await get('/api/state',guests[0])).json();assert.deepEqual(next.poll.counts,[1,1]);assert.equal(next.poll.voted,true);assert.equal(next.messages.at(-1).text,'Hello from the workshop');
+ assert.equal((await post('host/chat-mode',{open:false},{host:true})).status,200);
+ assert.equal((await post('chat',{name:'Student',text:'Paused'},{cookie:guests[3]})).status,409);
+ assert.equal((await post('host/remove',{id:next.messages.at(-1).id},{host:true})).status,200);
+ assert.equal((await (await get('/api/state',guests[0])).json()).messages.length,0);
+ const ticket=await (await post('host/ticket',{video:''},{host:true})).json();assert(ticket.dry);
+ const ws=new WebSocket('ws://localhost:4319/ingest',{origin:base});t.after(()=>ws.terminate());
+ await once(ws,'open');const ready=once(ws,'message');ws.send(ticket.ticket);assert.equal(JSON.parse((await ready)[0]).type,'ready');
+ const media=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=24','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','4','-c:v','libvpx','-threads','2','-b:v','280k','-c:a','libopus','-f','webm','pipe:1'],{maxBuffer:2*1024*1024,timeout:30000});assert.equal(media.status,0,media.stderr.toString());
+ for(let i=0;i<media.stdout.length;i+=16384) {ws.send(media.stdout.subarray(i,i+16384));await wait(25)}
+ const closing=once(ws,'close');ws.send('stop');await closing;
+ await poll(async()=>(await (await get('/health')).json()).decodedFrames>=96);
+ const health=await (await get('/health')).json();assert.equal(health.decodedFrames,96);
+ assert.equal((await (await get('/api/state',guests[0])).json()).status,'ended');
+});

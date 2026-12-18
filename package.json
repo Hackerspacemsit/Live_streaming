@@ -1,0 +1,1 @@
+{"name":"live-streaming-web-platform","version":"1.0.0","private":true,"type":"module","scripts":{"start":"node server.mjs","test":"npm run build && node --test --test-concurrency=1","build":"npm --prefix live-streaming-frontend run build"},"dependencies":{"ws":"8.22.0"}}
