@@ -4,6 +4,7 @@ const nonce=()=>randomBytes(36).toString('base64url');
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
 const videoId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{11}$/.test(x);
 const keyOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(x);
+const replayFooter='Listed in Streamspace Past Streams.';
 const oauthScope='https://www.googleapis.com/auth/youtube.force-ssl';
 const reasons={
  liveStreamingNotEnabled:'Enable live streaming on this channel in YouTube Studio first.',
@@ -74,7 +75,8 @@ export function createYoutube({origin,clientId,clientSecret,expectedChannel='',f
   }catch{return 'failed'}finally{connecting=false;}
  }
  const info=()=>({available:configured,channel:account?.channel||null,channelId:account?.channelId||null,broadcast:room?.video||null,title:room?.title||null,life:room?.life||null});
- async function prepare(title, description, madeForKids){
+ async function prepare(title, description, madeForKids, listReplay=false){
+  if(listReplay)description=(description.trimEnd()+'\n\n'+replayFooter).trimStart();
   if(!configured||!account)throw new YoutubeError('Connect your YouTube channel first.',409);
   if(producing)throw new YoutubeError('The previous YouTube request is still running.',409);
   if(room && !['complete','revoked'].includes(room.life) && (room.title!==title||room.description!==description||room.madeForKids!==madeForKids))throw new YoutubeError('A YouTube event is already prepared. Finish it or clear it before creating another.',409);
@@ -119,5 +121,22 @@ export function createYoutube({origin,clientId,clientSecret,expectedChannel='',f
   room=null;
  }
  function disconnect(){if(flow)flow=null;if(producing||connecting||room&&!['complete','revoked'].includes(room.life))throw new YoutubeError('Clear or finish the existing event first.',409);account=null;room=null;}
- return {configured,begin,finish,info,prepare,lifecycle,end,clear,disconnect};
+ async function pastBroadcasts(){
+  if(!account)return [];
+  const linked=account,replays=[];let pageToken='';
+  for(let i=0;i<4;i++){
+   const p=await api('liveBroadcasts',{part:'snippet,status,contentDetails',mine:'true',maxResults:'50',...(pageToken?{pageToken}:{})});
+   if(account!==linked)return [];
+   for(const b of p.items||[]){
+    const snippet=b.snippet||{}, endedAt=snippet.actualEndTime||'';
+    if(!videoId(b.id)||!Number.isFinite(Date.parse(endedAt))||snippet.channelId!==linked.channelId||
+       b.status?.lifeCycleStatus!=='complete'||b.status?.privacyStatus!=='unlisted'||b.contentDetails?.enableEmbed!==true||
+       !snippet.description?.trimEnd().endsWith(replayFooter))continue;
+    if(!replays.some(x=>x.video===b.id))replays.push({video:b.id,title:String(snippet.title||'Streamspace replay').slice(0,100),endedAt});
+   }
+   pageToken=p.nextPageToken;if(!pageToken)break;
+  }
+  return replays.sort((a,b)=>Date.parse(b.endedAt)-Date.parse(a.endedAt)).slice(0,100);
+ }
+ return {configured,begin,finish,info,prepare,lifecycle,end,clear,disconnect,pastBroadcasts};
 }

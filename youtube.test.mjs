@@ -5,7 +5,7 @@ import {createYoutube} from './youtube.mjs';
 
 const origin='https://workshop.example';
 const video='TeStVid_123', stream='stream-internal', secret='server-only-stream-key';
-function fixture({failBindOnce=false,privacy='unlisted',wanted='UCfixture'}={}){
+function fixture({failBindOnce=false,privacy='unlisted',wanted='UCfixture',past=[]}={}){
  const calls=[];let now=Date.now(),life='ready',binds=0;
  const authStatus=()=>({privacyStatus:privacy,lifeCycleStatus:life});
  const fetcher=async(raw,opts)=>{
@@ -16,7 +16,7 @@ function fixture({failBindOnce=false,privacy='unlisted',wanted='UCfixture'}={}){
   switch(url.pathname){
    case '/youtube/v3/channels':return ok({items:[{id:'UCfixture',snippet:{title:'Workshop Team'}}]});
    case '/youtube/v3/liveStreams':return ok({id:stream,cdn:{ingestionInfo:{streamName:secret}}});
-   case '/youtube/v3/liveBroadcasts':return ok(opts.method==='POST'?{id:video,status:authStatus()}:{items:[{id:video,status:authStatus()}]});
+   case '/youtube/v3/liveBroadcasts':if(url.searchParams.get('mine'))return ok({items:past});return ok(opts.method==='POST'?{id:video,status:authStatus()}:{items:[{id:video,status:authStatus()}]});
    case '/youtube/v3/liveBroadcasts/bind':if(failBindOnce&&!binds++)return Response.json({error:{errors:[{reason:'backendError'}]}},{status:500});return ok({id:video,status:authStatus(),contentDetails:{boundStreamId:stream}});
    case '/youtube/v3/liveBroadcasts/transition':life='complete';return ok({id:video,status:authStatus()});
    default:throw Error('Unexpected API call '+url.pathname);
@@ -69,4 +69,22 @@ test('clear is not a deletion and cannot clear a live broadcast',async()=>{
  const {connect,youtube,setLife,calls}=fixture();await connect();await youtube.prepare('Git workshop','',false);
  setLife('live');await assert.rejects(youtube.clear(),/End the current/);setLife('ready');await youtube.clear();
  assert.equal(youtube.info().broadcast,null);assert(!calls.some(x=>x.method==='DELETE'));
+});
+
+test('past streams include only completed, embeddable, opted-in unlisted events from the connected channel',async()=>{
+ const endedAt='2026-12-18T14:00:00.000Z';
+ const broadcast={id:'TeStVid_123',snippet:{title:'Git workshop',channelId:'UCfixture',actualEndTime:endedAt,description:'Workshop\n\nListed in Streamspace Past Streams.'},status:{privacyStatus:'unlisted',lifeCycleStatus:'complete'},contentDetails:{enableEmbed:true}};
+ const f=fixture({past:[
+  broadcast,{...broadcast,id:'Missing_123',snippet:{...broadcast.snippet,description:'No opt-in'}},
+  {...broadcast,id:'Private_123',status:{...broadcast.status,privacyStatus:'private'}},
+  {...broadcast,id:'Pending_123',status:{...broadcast.status,lifeCycleStatus:'live'}},
+  {...broadcast,id:'Foreign_123',snippet:{...broadcast.snippet,channelId:'UCother'}},
+  {...broadcast,id:'NoFrame_123',contentDetails:{enableEmbed:false}}
+ ]});
+ assert.deepEqual(await f.youtube.pastBroadcasts(),[]);
+ assert.equal(await f.connect(),'connected');
+ assert.deepEqual(await f.youtube.pastBroadcasts(),[{video:broadcast.id,title:'Git workshop',endedAt}]);
+ await f.youtube.prepare('New workshop','Details',false,true);
+ const create=f.calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/liveBroadcasts'));
+ assert.match(create.body.snippet.description,/Listed in Streamspace Past Streams\.$/);
 });

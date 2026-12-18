@@ -4,8 +4,8 @@ $('studio').hidden=!studio;
 let room,isCapturing=false,media=null,lastVideo='',lastShown=false;
 const say=s=>{$('studioStatus').textContent=s};
 const note=s=>{$('messageStatus').textContent=s};
-async function post(path,payload,host=false){
- const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(host?{Authorization:'Bearer '+$('host').value.trim()}:{})},body:JSON.stringify(payload)});
+async function post(path,payload){
+ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
  const out=await r.json();if(!r.ok)throw Error(out.error||'Request failed');return out;
 }
 const newEl=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el};
@@ -53,24 +53,24 @@ function render(s){
  if(studio && ['encoder-error','interrupted'].includes(s.status)&&media?.transmitting){say('The relay stopped. Check YouTube Studio before restarting.');stopCapture(false);}
 }
 async function join(){
- try{const r=await fetch('/api/state');if(!r.ok)throw Error();render(await r.json());const events=new EventSource('/api/events');events.onmessage=e=>{render(JSON.parse(e.data));if($('messageStatus').textContent==='Reconnecting to chat…')note('')};events.onerror=()=>note('Reconnecting to chat…');}
+ try{const r=await fetch('/api/state');if(!r.ok)throw Error();render(await r.json());const events=new EventSource('/api/events');events.onmessage=e=>{render(JSON.parse(e.data));if($('messageStatus').textContent==='Reconnecting to chat…')note('')};events.onerror=()=>note(events.readyState===EventSource.CLOSED?'Live chat is full or unavailable. You can still watch the video.':'Reconnecting to chat…');}
  catch{note('Could not join. Try refreshing this page.')}
 }
 join();
 $('copyRoom').onclick=async()=>{
- const link=new URL('/',location.origin).href;
+ const link=new URL('/watch',location.origin).href;
  try{await navigator.clipboard.writeText(link);note('Viewer link copied.')}
  catch{note('Viewer link: '+link)}
 };
-$('chat').addEventListener('submit',async e=>{e.preventDefault();try{await post('chat',{name:$('name').value,text:$('chatText').value},studio&&$('host').value.length>0);$('chatText').value='';note('')}catch(e){note(e.message)}});
-$('expandStage').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('stage').requestFullscreen()}catch{note('Fullscreen is unavailable in this browser.')}};
+$('chat').addEventListener('submit',async e=>{e.preventDefault();try{await post('chat',{name:$('name').value,text:$('chatText').value});$('chatText').value='';note('')}catch(e){note(e.message)}});
+if($('expandStage'))$('expandStage').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('stage').requestFullscreen()}catch{note('Fullscreen is unavailable in this browser.')}};
 function burst(em){
  const box=$('reactionBurst');box.replaceChildren(...Array.from({length:4},()=>{const e=newEl('span',em);e.className='burst-emoji';return e}));
 }
 for(const button of document.querySelectorAll('[data-reaction]')){
  button.onclick=async()=>{
   if(!$('name').reportValidity())return;
-  try{await post('chat',{name:$('name').value,text:button.dataset.reaction},studio&&$('host').value.length>0);note('')}catch(e){note(e.message)}
+  try{await post('chat',{name:$('name').value,text:button.dataset.reaction});note('')}catch(e){note(e.message)}
  };
 }
 const youtubeStatus=s=>{$('youtubeStatus').textContent=s};
@@ -149,7 +149,6 @@ onForm('broadcast',async()=>{
  if(isCapturing)return;
  if(!navigator.mediaDevices?.getDisplayMedia||!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)throw Error('Use desktop Chrome or Edge on HTTPS or localhost.');
  const mode=$('mode').value, v=videoID($('video').value);
- if(!$('host').value.trim())throw Error('Enter the host passphrase first.');
  if(mode==='auto'&&!$('kids').value)throw Error('Choose the YouTube audience setting.');
  if(mode==='manual'&&$('video').value.trim()&&!v)throw Error('Paste a YouTube watch link, live link or video ID.');
  const mime=['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus'].find(x=>MediaRecorder.isTypeSupported(x));
@@ -174,7 +173,7 @@ onForm('broadcast',async()=>{
   for(const s of [av,screen])if(s.getAudioTracks().length){const input=m.audio.createMediaStreamSource(new MediaStream(s.getAudioTracks()));const gain=m.audio.createGain();gain.gain.value=s===screen ? 0.45 : 0.9;input.connect(gain).connect(mixed)}
   const encoded=keep(canvas.captureStream(24));encoded.addTrack(mixed.stream.getAudioTracks()[0]);
   say(mode==='auto'?'Creating the unlisted event on YouTube…':'Connecting the relay…');
-  const {ticket,dry,auto}=await post('host/ticket',{video:v,mode,title:$('eventTitle').value,description:$('eventDescription').value,kids:$('kids').value},true);m.auto=auto;if(media!==m)throw Error('Capture cancelled.');
+  const {ticket,dry,auto}=await post('host/ticket',{video:v,mode,title:$('eventTitle').value,description:$('eventDescription').value,kids:$('kids').value,listReplay:$('listReplay').checked},true);m.auto=auto;if(media!==m)throw Error('Capture cancelled.');
   const ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ingest');m.ws=ws;
   await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error('Could not start the relay.')),8000);

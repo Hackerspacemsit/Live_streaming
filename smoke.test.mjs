@@ -7,19 +7,32 @@ import WebSocket from 'ws';
 const base='http://localhost:4319', pass='local-smoke-test-unique-long-host-key';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const poll=async(fn,n=160)=>{for(let i=0;i<n;i++){try{if(await fn())return}catch{}await wait(100)}throw Error('Condition timed out')};
-test('60 viewer tabs, chat, pins, polls, and browser-format media relay', {timeout:90000},async t=>{
+test('80 guest tabs plus presenter, role gating, chat, polls, and browser-format media', {timeout:90000},async t=>{
  const server=spawn(process.execPath,['server.mjs'],{env:{...process.env,APP_ORIGIN:base,PORT:'4319',HOST_TOKEN:pass,LOCAL_DRY_RUN:'1'},stdio:'ignore'});
  const ac=new AbortController();
  t.after(()=>{ac.abort();server.kill()});
  await poll(async()=>(await fetch(base+'/health')).ok);
  const get=async(path,cookie)=>fetch(base+path,{headers:cookie?{cookie}:{}});
  const newGuest=async()=>(await get('/api/state')).headers.get('set-cookie').split(';')[0];
- const post=async(path,body,{host=false,cookie}={})=>fetch(base+'/api/'+path,{method:'POST',headers:{origin:base,'content-type':'application/json',...(cookie?{cookie}:{}),...(host?{authorization:'Bearer '+pass}:{})},body:JSON.stringify(body)});
- assert.equal((await get('/')).status,200);
- const guests=await Promise.all(Array.from({length:60},newGuest));
- assert.equal(new Set(guests).size,60);
+ let presenterCookie;
+ const post=async(path,body,{host=false,cookie,source=base}={})=>fetch(base+'/api/'+path,{method:'POST',headers:{origin:source,'content-type':'application/json',...((cookie||host)?{cookie:[cookie,host?presenterCookie:null].filter(Boolean).join('; ')}:{})},body:JSON.stringify(body)});
+ for(const page of ['/','/watch','/past','/login','/?studio=1'])assert.equal((await get(page)).status,200);
+ assert.equal((await (await get('/api/session')).json()).presenter,false);
+ assert.equal((await post('auth/login',{passphrase:pass},{source:'https://another-site.example'})).status,403);
+ assert.equal((await post('auth/login',{passphrase:'wrong-passphrase'})).status,401);
+ const login=await post('auth/login',{passphrase:pass});
+ assert.equal(login.status,200);
+ const cookieHeader=login.headers.get('set-cookie');assert.match(cookieHeader,/HttpOnly; SameSite=Strict/);
+ presenterCookie=cookieHeader.split(';')[0];
+ assert.equal((await (await get('/api/session',presenterCookie)).json()).presenter,true);
+ assert.deepEqual(await (await get('/api/replays')).json(),{replays:[]});
+ const guests=await Promise.all(Array.from({length:80},newGuest));
+ assert.equal(new Set(guests).size,80);
  const events=await Promise.all(guests.map(cookie=>fetch(base+'/api/events',{headers:{cookie},signal:ac.signal})));
- assert(events.every(r=>r.ok),String(events.map(r=>r.status)));assert.equal((await (await get('/api/state',guests[0])).json()).viewers,60);
+ assert(events.every(r=>r.ok),String(events.map(r=>r.status)));assert.equal((await (await get('/api/state',guests[0])).json()).viewers,80);
+ const extra=await newGuest();
+ assert.equal((await get('/api/events',extra)).status,429);
+ assert.equal((await fetch(base+'/api/events',{headers:{cookie:extra+'; '+presenterCookie},signal:ac.signal})).status,200);
  assert.equal((await post('host/youtube-info',{}, {cookie:guests[0]})).status,403);
  const hostInfo=await (await post('host/youtube-info',{},{host:true})).json();assert.equal(hostInfo.dry,true);assert.equal(hostInfo.channel,null);
  assert.equal((await post('host/pin',{text:'Workshop files'},{host:true})).status,200);
@@ -35,7 +48,7 @@ test('60 viewer tabs, chat, pins, polls, and browser-format media relay', {timeo
  assert.equal((await post('host/remove',{id:next.messages.at(-1).id},{host:true})).status,200);
  assert.equal((await (await get('/api/state',guests[0])).json()).messages.length,0);
  const ticket=await (await post('host/ticket',{video:''},{host:true})).json();assert(ticket.dry);
- const ws=new WebSocket('ws://localhost:4319/ingest',{origin:base});t.after(()=>ws.terminate());
+ const ws=new WebSocket('ws://localhost:4319/ingest',{origin:base,headers:{cookie:presenterCookie}});t.after(()=>ws.terminate());
  await once(ws,'open');const ready=once(ws,'message');ws.send(ticket.ticket);assert.equal(JSON.parse((await ready)[0]).type,'ready');
  const media=spawnSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=24','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','4','-c:v','libvpx','-threads','2','-b:v','280k','-c:a','libopus','-f','webm','pipe:1'],{maxBuffer:2*1024*1024,timeout:30000});assert.equal(media.status,0,media.stderr.toString());
  for(let i=0;i<media.stdout.length;i+=16384) {ws.send(media.stdout.subarray(i,i+16384));await wait(25)}
@@ -43,4 +56,7 @@ test('60 viewer tabs, chat, pins, polls, and browser-format media relay', {timeo
  await poll(async()=>(await (await get('/health')).json()).decodedFrames>=96);
  const health=await (await get('/health')).json();assert.equal(health.decodedFrames,96);
  assert.equal((await (await get('/api/state',guests[0])).json()).status,'ended');
+ assert.equal((await post('auth/logout',{}, {host:true})).status,200);
+ assert.equal((await (await get('/api/session',presenterCookie)).json()).presenter,false);
+ assert.equal((await post('host/youtube-info',{}, {host:true})).status,403);
 });
